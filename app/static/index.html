@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Support Agent</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mut:#6b7280; --acc:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --line:#e5e7eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1318; --card:#171c23; --ink:#e7eaee; --mut:#8b95a3; --line:#2a313b; --acc:#60a5fa; } }
+  * { box-sizing: border-box; } body { margin:0; font:15px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:15px; margin:0 0 10px; } .mut { color:var(--mut); font-size:13px; }
+  input, button { font:inherit; padding:9px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button { cursor:pointer; background:var(--acc); color:#fff; border-color:var(--acc); } button.ghost { background:transparent; color:var(--ink); border-color:var(--line); }
+  button.bad { background:var(--bad); border-color:var(--bad); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; } .row > input { flex:1; min-width:160px; }
+  #log { display:grid; gap:10px; max-height:52vh; overflow:auto; }
+  .msg { padding:10px 12px; border-radius:10px; max-width:88%; white-space:pre-wrap; }
+  .user { background:var(--acc); color:#fff; justify-self:end; } .assistant { background:var(--bg); border:1px solid var(--line); }
+  .meta { margin-top:6px; display:flex; gap:6px; flex-wrap:wrap; } .chip { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--mut); }
+  .chip.warn { color:var(--warn); border-color:var(--warn); }
+  .appr { border:1px solid var(--line); border-radius:10px; padding:10px; margin-bottom:8px; } code { font-size:13px; }
+  .hidden { display:none; } #err { color:var(--bad); min-height:1.2em; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>AI Support Agent</h1>
+    <div class="mut">Ask about an order, shipping or policy. Refunds are reviewed by a human before money moves.</div>
+  </div>
+
+  <div class="card" id="auth">
+    <h2>Sign in</h2>
+    <div class="row">
+      <input id="email" type="email" placeholder="email" autocomplete="username">
+      <input id="password" type="password" placeholder="password (8+ chars)" autocomplete="current-password">
+      <button id="login">Sign in</button><button class="ghost" id="register">Create account</button>
+    </div>
+    <div id="err"></div>
+  </div>
+
+  <div class="card hidden" id="chat">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h2>Conversation</h2><button class="ghost" id="logout">Sign out</button>
+    </div>
+    <div id="log"></div>
+    <form class="row" id="form" style="margin-top:12px">
+      <input id="msg" placeholder="e.g. Where is order ORD-1002?" maxlength="2000" autocomplete="off">
+      <button id="send">Send</button>
+    </form>
+  </div>
+
+  <div class="card hidden" id="admin">
+    <h2>Pending approvals (admin)</h2>
+    <div id="approvals" class="mut">Nothing waiting.</div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem("token"), isAdmin = sessionStorage.getItem("admin") === "1", conv = null, poll = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Request failed (" + r.status + ")");
+  return body;
+}
+function add(role, text, reply) {
+  const d = document.createElement("div"); d.className = "msg " + role; d.textContent = text;
+  if (reply) {
+    const m = document.createElement("div"); m.className = "meta";
+    [["intent: " + reply.intent], ["confidence: " + reply.confidence], ...(reply.needs_human ? [["needs human", 1]] : []),
+     ...(reply.sources || []).map((s) => ["source: " + s])].forEach(([t, w]) => { const c = document.createElement("span"); c.className = "chip" + (w ? " warn" : ""); c.textContent = t; m.appendChild(c); });
+    d.appendChild(m);
+  }
+  $("log").appendChild(d); $("log").scrollTop = 1e9;
+}
+function show() {
+  $("auth").classList.toggle("hidden", !!token); $("chat").classList.toggle("hidden", !token);
+  $("admin").classList.toggle("hidden", !(token && isAdmin));
+  if (token && isAdmin) loadApprovals();
+}
+async function auth(kind) {
+  $("err").textContent = "";
+  try {
+    const r = await api("/v1/auth/" + kind, { method: "POST", body: JSON.stringify({ email: $("email").value, password: $("password").value }) });
+    token = r.access_token; isAdmin = r.is_admin; sessionStorage.setItem("token", token); sessionStorage.setItem("admin", isAdmin ? "1" : "0"); show();
+  } catch (e) { $("err").textContent = e.message; }
+}
+$("login").onclick = () => auth("login"); $("register").onclick = () => auth("register");
+$("logout").onclick = () => { sessionStorage.clear(); token = null; conv = null; $("log").innerHTML = ""; show(); };
+$("form").onsubmit = async (e) => {
+  e.preventDefault(); const text = $("msg").value.trim(); if (!text) return;
+  $("msg").value = ""; add("user", text); $("send").disabled = true;
+  try {
+    const r = await api("/v1/chat", { method: "POST", body: JSON.stringify({ message: text, conversation_id: conv }) });
+    conv = r.conversation_id; add("assistant", r.message, r.reply);
+    if (r.status === "awaiting_approval") startPolling();
+  } catch (e) { add("assistant", "⚠ " + e.message); }
+  $("send").disabled = false; if (isAdmin) loadApprovals();
+};
+let shown = 0;
+function startPolling() {
+  clearInterval(poll); shown = $("log").children.length;
+  poll = setInterval(async () => {
+    try {
+      const rows = await api("/v1/conversations/" + conv + "/messages");
+      const assistants = rows.filter((m) => m.role === "assistant");
+      if (assistants.length > $("log").querySelectorAll(".assistant").length) { add("assistant", assistants[assistants.length - 1].content); clearInterval(poll); }
+    } catch (_) {}
+  }, 4000);
+}
+async function loadApprovals() {
+  try {
+    const rows = await api("/v1/approvals"); const box = $("approvals"); box.innerHTML = "";
+    if (!rows.length) { box.textContent = "Nothing waiting."; return; }
+    rows.forEach((a) => {
+      const d = document.createElement("div"); d.className = "appr";
+      d.innerHTML = "<div><b>" + a.tool + "</b> for " + a.customer + "</div><code></code><div class='row' style='margin-top:8px'></div>";
+      d.querySelector("code").textContent = JSON.stringify(a.args);
+      [["Approve", true, ""], ["Reject", false, "bad"]].forEach(([label, ok, cls]) => {
+        const b = document.createElement("button"); b.textContent = label; b.className = cls;
+        b.onclick = async () => { b.disabled = true; try { await api("/v1/approvals/" + a.id + "/decision", { method: "POST", body: JSON.stringify({ approve: ok }) }); } catch (e) { alert(e.message); } loadApprovals(); };
+        d.querySelector(".row").appendChild(b);
+      });
+      box.appendChild(d);
+    });
+  } catch (_) {}
+}
+setInterval(() => { if (token && isAdmin) loadApprovals(); }, 5000);
+show();
+</script>
+</body>
+</html>

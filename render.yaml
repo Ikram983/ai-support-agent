@@ -1,0 +1,33 @@
+# Render Blueprint: one web service (Docker) + managed Postgres.
+# Verify current free-tier limits and that your Postgres plan supports the pgvector extension before relying on this.
+services:
+  - type: web
+    name: ai-support-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: support-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: LLM_PROVIDER
+        value: deepseek
+      - key: DEEPSEEK_API_KEY
+        sync: false            # you paste this in the Render dashboard; never commit it
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: DAILY_USER_BUDGET_USD
+        value: "0.50"          # protect your wallet on a public demo
+      - key: RUN_BUDGET_USD
+        value: "0.10"
+      - key: RATE_LIMIT_CHAT_PER_MIN
+        value: "10"
+
+databases:
+  - name: support-db
+    plan: free
